@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Obsidian Widget</string>
+    <string name="app_name">OmisBrain Widget</string>
     <string name="widget_description">Show daily notes and quick capture for Obsidian</string>
     <string name="widget_title">Daily Note</string>
     <string name="no_vault_selected">Tap to select your Obsidian vault</string>

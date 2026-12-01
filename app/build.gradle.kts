@@ -11,11 +11,20 @@ android {
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.obsidianwidget"
+        applicationId = "com.obsidianwidget.omis"
         minSdk = 26
         targetSdk = 34
         versionCode = appVersionCode
         versionName = appVersionName
+    }
+
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
     }
 
     buildTypes {

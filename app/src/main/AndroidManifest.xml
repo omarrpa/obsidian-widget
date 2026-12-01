@@ -2,9 +2,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
 
     <queries>
         <package android:name="md.obsidian" />
+        <package android:name="com.termux" />
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="obsidian" />
@@ -37,6 +39,14 @@
             android:excludeFromRecents="true" />
 
         <activity
+            android:name=".EditActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.ObsidianWidget.Dialog"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
             android:name=".WidgetConfigActivity"
             android:exported="true"
             android:taskAffinity=""
@@ -52,6 +62,7 @@
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
                 <action android:name="com.obsidianwidget.ACTION_TOGGLE" />
+                <action android:name="com.obsidianwidget.REFRESH" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"

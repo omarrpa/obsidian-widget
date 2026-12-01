@@ -11,6 +11,8 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
+import java.time.temporal.IsoFields
+import java.util.Locale
 
 /**
  * Manages reading/writing to the Obsidian vault via SAF (Storage Access Framework).
@@ -18,6 +20,7 @@ import java.time.format.DateTimeFormatter
 class VaultManager(private val context: Context, private val widgetId: Int = -1) {
 
     enum class NoteMode { DAILY, PINNED }
+    enum class Period { DAY, WEEK, MONTH }
 
     data class NoteHeading(
         val lineIndex: Int,
@@ -64,6 +67,8 @@ class VaultManager(private val context: Context, private val widgetId: Int = -1)
         private const val KEY_WIDGET_THEME = "widget_theme"
         private const val KEY_ACCENT_COLOR = "accent_color"
         private const val KEY_SHOW_TODO_COUNT = "show_todo_count"
+        private const val KEY_PERIOD_INDEX = "period_index"
+        private val ES = Locale("es", "ES")
         private const val DEFAULT_DATE_FORMAT = "yyyy-MM-dd"
 
         private val CHECKLIST_REGEX = Regex("""^(\s*)-\s*\[([ xX])\]\s*(.*)$""")
@@ -96,6 +101,7 @@ class VaultManager(private val context: Context, private val widgetId: Int = -1)
                 .remove("${KEY_WIDGET_THEME}_$widgetId")
                 .remove("${KEY_ACCENT_COLOR}_$widgetId")
                 .remove("${KEY_SHOW_TODO_COUNT}_$widgetId")
+                .remove("${KEY_PERIOD_INDEX}_$widgetId")
                 .apply()
         }
     }
@@ -201,7 +207,50 @@ class VaultManager(private val context: Context, private val widgetId: Int = -1)
 
     fun getPinnedNoteCount(): Int = pinnedNoteUriList.size
 
+    var periodIndex: Int
+        get() = prefs.getInt(wk(KEY_PERIOD_INDEX), 0)
+        set(value) { prefs.edit().putInt(wk(KEY_PERIOD_INDEX), value).commit() }
+
+    val period: Period
+        get() = if (noteMode == NoteMode.PINNED) Period.DAY else Period.values()[periodIndex.coerceIn(0, 2)]
+
+    private fun sub(folder: String, name: String) = if (folder.isBlank()) name else "$folder/$name"
+
+    fun weekName(d: LocalDate = LocalDate.now()): String =
+        "%d-W%02d".format(d.get(IsoFields.WEEK_BASED_YEAR), d.get(IsoFields.WEEK_OF_WEEK_BASED_YEAR))
+
+    fun monthName(d: LocalDate = LocalDate.now()): String = d.format(DateTimeFormatter.ofPattern("yyyy-MM"))
+
+    fun periodFolder(p: Period = period): String = when (p) {
+        Period.DAY -> dailyFolder
+        Period.WEEK -> sub(dailyFolder, "Semanas")
+        Period.MONTH -> sub(dailyFolder, "Meses")
+    }
+
+    fun periodBaseName(p: Period = period): String = when (p) {
+        Period.DAY -> LocalDate.now().format(DateTimeFormatter.ofPattern(dateFormat))
+        Period.WEEK -> weekName()
+        Period.MONTH -> monthName()
+    }
+
+    fun periodRelativePath(p: Period = period): String = sub(periodFolder(p), periodBaseName(p))
+
+    fun periodHeading(p: Period = period): String = if (p == Period.DAY) "Tareas" else "Objetivos"
+
+    fun periodTitle(p: Period = period): String {
+        val d = LocalDate.now()
+        return when (p) {
+            Period.DAY -> "Hoy · " + d.format(DateTimeFormatter.ofPattern("EEE d MMM", ES))
+            Period.WEEK -> "Semana " + d.get(IsoFields.WEEK_OF_WEEK_BASED_YEAR)
+            Period.MONTH -> d.format(DateTimeFormatter.ofPattern("MMMM yyyy", ES)).replaceFirstChar { it.uppercase() }
+        }
+    }
+
     fun navigateNote(direction: Int) {
+        if (noteMode == NoteMode.DAILY) {
+            periodIndex = (periodIndex + direction + 3) % 3
+            return
+        }
         val count = getPinnedNoteCount()
         if (count <= 1) return
         var newIndex = currentNoteIndex + direction
@@ -396,7 +445,7 @@ class VaultManager(private val context: Context, private val widgetId: Int = -1)
      */
     fun getWidgetTitle(): String {
         return when (noteMode) {
-            NoteMode.DAILY -> "Daily Note"
+            NoteMode.DAILY -> periodTitle()
             NoteMode.PINNED -> getCurrentPinnedNoteName()?.removeSuffix(".md") ?: "Pinned Note"
         }
     }
@@ -416,15 +465,8 @@ class VaultManager(private val context: Context, private val widgetId: Int = -1)
         val uri = vaultUri ?: return null
         val rootDoc = DocumentFile.fromTreeUri(context, uri) ?: return null
 
-        val todayFileName = getTodayFileName()
-        val targetDir = if (dailyFolder.isNotBlank()) {
-            findSubDirectory(rootDoc, dailyFolder)
-        } else {
-            rootDoc
-        } ?: return null
-
-        val noteFile = targetDir.findFile(todayFileName) ?: return null
-        return readFileContent(noteFile.uri)
+        val uri2 = noteUri(period) ?: return null
+        return readFileContent(uri2)
     }
 
     /**
@@ -433,25 +475,14 @@ class VaultManager(private val context: Context, private val widgetId: Int = -1)
     fun appendToWidgetNote(text: String, headingLineIndex: Int? = null): Boolean {
         val inputLines = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
         if (inputLines.isEmpty()) return false
-
-        val formatted = if (parseChecklist().any { !it.isPlainText }) {
-            inputLines.mapNotNull { line ->
-                CAPTURE_TASK_PREFIX.replace(line, "").trim()
-                    .takeIf { it.isNotEmpty() }
-                    ?.let { "- [ ] $it" }
-            }.joinToString("\n")
-        } else {
-            inputLines.joinToString("\n")
-        }
-        if (formatted.isEmpty()) return false
-
-        if (headingLineIndex != null) {
-            return appendToHeading(formatted, headingLineIndex)
-        }
-        return when (noteMode) {
-            NoteMode.DAILY -> appendToDailyNote(formatted)
-            NoteMode.PINNED -> appendToPinnedNote(formatted)
-        }
+        val uri = ensureWidgetNote() ?: return false
+        val lines = (readFileContent(uri) ?: "").lines().toMutableList()
+        val heading = headingLineIndex
+            ?.let { lines.getOrNull(it) }
+            ?.let { MdOps.HEADING.matchEntire(it)?.groupValues?.get(2) }
+            ?: periodHeading()
+        if (MdOps.insertTasks(lines, inputLines, heading, addToTop) < 0) return false
+        return writeFileContent(uri, lines.joinToString("\n"))
     }
 
     fun getNoteHeadings(): List<NoteHeading> {
@@ -513,30 +544,70 @@ class VaultManager(private val context: Context, private val widgetId: Int = -1)
     }
 
     fun appendToDailyNote(text: String): Boolean {
-        val uri = vaultUri ?: return false
-        val rootDoc = DocumentFile.fromTreeUri(context, uri) ?: return false
+        val newLines = text.lines().map { it.trimEnd() }.filter { it.isNotBlank() }
+        if (newLines.isEmpty()) return false
+        val uri = ensureNote(Period.DAY) ?: return false
+        val lines = (readFileContent(uri) ?: "").lines().toMutableList()
+        MdOps.insertInSection(lines, newLines, "Notas", addToTop)
+        return writeFileContent(uri, lines.joinToString("\n"))
+    }
 
-        val todayFileName = getTodayFileName()
-        val targetDir = if (dailyFolder.isNotBlank()) {
-            findOrCreateSubDirectory(rootDoc, dailyFolder)
-        } else {
-            rootDoc
-        } ?: return false
+    /** Devuelve la nota del widget, creándola con la estructura de las plantillas si no existe. */
+    fun ensureWidgetNote(): Uri? =
+        if (noteMode == NoteMode.PINNED) getCurrentPinnedNoteUri() else ensureNote(period)
 
-        val noteFile = targetDir.findFile(todayFileName)
+    fun ensureNote(p: Period): Uri? {
+        noteUri(p)?.let { return it }
+        val root = vaultUri?.let { DocumentFile.fromTreeUri(context, it) } ?: return null
+        val folder = periodFolder(p)
+        val dir = (if (folder.isBlank()) root else findOrCreateSubDirectory(root, folder)) ?: return null
+        val file = dir.createFile("text/markdown", "${periodBaseName(p)}.md") ?: return null
+        return if (writeFileContent(file.uri, skeleton(p))) file.uri else null
+    }
 
-        return if (noteFile != null) {
-            // Append or prepend to existing file
-            val existing = readFileContent(noteFile.uri) ?: ""
-            val newContent = if (existing.isNotBlank()) {
-                if (addToTop) "$text\n\n$existing" else "$existing\n\n$text"
-            } else text
-            writeFileContent(noteFile.uri, newContent)
-        } else {
-            // Create new file — just the captured text, no header
-            val newFile = targetDir.createFile("text/markdown", todayFileName) ?: return false
-            writeFileContent(newFile.uri, text)
-        }
+    private fun skeleton(p: Period): String {
+        val d = LocalDate.now()
+        val week = d.get(IsoFields.WEEK_OF_WEEK_BASED_YEAR)
+        val wPath = sub(periodFolder(Period.WEEK), weekName(d))
+        val mPath = sub(periodFolder(Period.MONTH), monthName(d))
+        return when (p) {
+            Period.DAY -> listOf(
+                "---", "kcal:", "peso:", "gasto:", "---",
+                "# " + d.format(DateTimeFormatter.ofPattern("EEEE d 'de' MMMM yyyy", ES)),
+                "[[" + sub(dailyFolder, d.minusDays(1).format(DateTimeFormatter.ofPattern(dateFormat))) + "|Ayer]] · " +
+                    "[[$wPath|Semana $week]] · [[$mPath|" + d.format(DateTimeFormatter.ofPattern("MMMM", ES)) + "]] · [[Panel de objetivos|Panel]]",
+                "", "## Gastos", "%% Una línea por gasto: - [gasto:: 12,5] [cat:: comida] Carrefour %%",
+                "", "## Notas", "", "## Tareas", "- [ ] Registrar kcal, peso y gastos #fit", ""
+            )
+            Period.WEEK -> {
+                val a = d.with(java.time.DayOfWeek.MONDAY)
+                listOf(
+                    "---", "tipo: semana", "---",
+                    "# Semana $week · " + a.format(DateTimeFormatter.ofPattern("d MMM", ES)) + " al " +
+                        a.plusDays(6).format(DateTimeFormatter.ofPattern("d MMM yyyy", ES)),
+                    "[[$mPath|Mes]] · [[Panel de objetivos|Panel]]",
+                    "", "## Objetivos", "",
+                    "## Balance", "```dataviewjs", "await dv.view(\"Sistema/scripts/resumen\")", "```",
+                    "", "## Revisión", "- Qué funcionó:", "- Qué mejorar:", ""
+                )
+            }
+            Period.MONTH -> listOf(
+                "---", "tipo: mes", "---",
+                "# " + d.format(DateTimeFormatter.ofPattern("MMMM yyyy", ES)),
+                "[[Panel de objetivos|Panel]]",
+                "", "## Objetivos", "",
+                "## Balance", "```dataviewjs", "await dv.view(\"Sistema/scripts/resumen\")", "```",
+                "", "## Revisión", "- Qué funcionó:", "- Qué mejorar:", ""
+            )
+        }.joinToString("\n")
+    }
+
+    fun noteUri(p: Period): Uri? {
+        val uri = vaultUri ?: return null
+        val rootDoc = DocumentFile.fromTreeUri(context, uri) ?: return null
+        val folder = periodFolder(p)
+        val targetDir = (if (folder.isNotBlank()) findSubDirectory(rootDoc, folder) else rootDoc) ?: return null
+        return targetDir.findFile("${periodBaseName(p)}.md")?.uri
     }
 
     private fun getTodayFileName(): String {
@@ -593,7 +664,7 @@ class VaultManager(private val context: Context, private val widgetId: Int = -1)
         return current
     }
 
-    private fun readFileContent(uri: Uri): String? {
+    fun readFileContent(uri: Uri): String? {
         return try {
             context.contentResolver.openInputStream(uri)?.use { inputStream ->
                 BufferedReader(InputStreamReader(inputStream)).readText()
@@ -603,7 +674,7 @@ class VaultManager(private val context: Context, private val widgetId: Int = -1)
         }
     }
 
-    private fun writeFileContent(uri: Uri, content: String): Boolean {
+    fun writeFileContent(uri: Uri, content: String): Boolean {
         return try {
             context.contentResolver.openOutputStream(uri, "wt")?.use { outputStream ->
                 OutputStreamWriter(outputStream).use { writer ->
@@ -742,15 +813,5 @@ class VaultManager(private val context: Context, private val widgetId: Int = -1)
         }
     }
 
-    private fun getDailyNoteUri(): Uri? {
-        val uri = vaultUri ?: return null
-        val rootDoc = DocumentFile.fromTreeUri(context, uri) ?: return null
-        val todayFileName = getTodayFileName()
-        val targetDir = if (dailyFolder.isNotBlank()) {
-            findSubDirectory(rootDoc, dailyFolder)
-        } else {
-            rootDoc
-        } ?: return null
-        return targetDir.findFile(todayFileName)?.uri
-    }
+    private fun getDailyNoteUri(): Uri? = noteUri(period)
 }

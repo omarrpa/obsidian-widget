@@ -20,8 +20,9 @@ class ObsidianWidgetProvider : AppWidgetProvider() {
 
     companion object {
         private const val ACTION_REFRESH = "com.obsidianwidget.ACTION_REFRESH"
+        const val ACTION_EXT_REFRESH = "com.obsidianwidget.REFRESH"
         private const val ACTION_CAPTURE = "com.obsidianwidget.ACTION_CAPTURE"
-        private const val ACTION_OPEN = "com.obsidianwidget.ACTION_OPEN"
+        const val ACTION_OPEN = "com.obsidianwidget.ACTION_OPEN"
         private const val ACTION_TOGGLE = "com.obsidianwidget.ACTION_TOGGLE"
         private const val ACTION_ADD = "com.obsidianwidget.ACTION_ADD"
         private const val ACTION_NAV_LEFT = "com.obsidianwidget.ACTION_NAV_LEFT"
@@ -64,7 +65,7 @@ class ObsidianWidgetProvider : AppWidgetProvider() {
         super.onReceive(context, intent)
 
         when (intent.action) {
-            ACTION_REFRESH -> updateAllWidgets(context)
+            ACTION_REFRESH, ACTION_EXT_REFRESH -> updateAllWidgets(context)
             ACTION_CAPTURE -> {
                 performHaptic(context)
                 val widgetId = intent.getIntExtra(EXTRA_WIDGET_ID, -1)
@@ -145,7 +146,7 @@ class ObsidianWidgetProvider : AppWidgetProvider() {
         val vaultManager = VaultManager(context, appWidgetId)
 
         // Set title based on mode
-        val noteCount = if (vaultManager.noteMode == VaultManager.NoteMode.PINNED) vaultManager.getPinnedNoteCount() else 0
+        val noteCount = if (vaultManager.noteMode == VaultManager.NoteMode.PINNED) vaultManager.getPinnedNoteCount() else 3
         views.setTextViewText(R.id.widget_date, vaultManager.getWidgetTitle())
 
         // Check if note has checklist items
@@ -163,7 +164,7 @@ class ObsidianWidgetProvider : AppWidgetProvider() {
             views.setViewVisibility(R.id.widget_todo_count, View.GONE)
         }
 
-        if (hasChecklist || hasProperties) {
+        if (allItems.isNotEmpty()) {
             // Show parsed checklist and property rows
             views.setViewVisibility(R.id.widget_checklist, View.VISIBLE)
             views.setViewVisibility(R.id.widget_note_preview, View.GONE)
@@ -196,7 +197,7 @@ class ObsidianWidgetProvider : AppWidgetProvider() {
 
             if (vaultManager.isVaultConfigured || vaultManager.noteMode == VaultManager.NoteMode.PINNED) {
                 val noteContent = vaultManager.readWidgetNoteForDisplay()
-                val preview = noteContent?.take(500) ?: context.getString(R.string.no_daily_note)
+                val preview = noteContent?.take(500) ?: "Sin nota todavía. Pulsa el lápiz o Añadir para crearla."
                 views.setTextViewText(
                     R.id.widget_note_preview,
                     ChecklistRemoteViewsFactory.markdownToHtml(
@@ -247,6 +248,20 @@ class ObsidianWidgetProvider : AppWidgetProvider() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
         )
+
+        // Edit mode: full editor over the home screen
+        val editIntent = Intent(context, EditActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+            putExtra(EXTRA_WIDGET_ID, appWidgetId)
+        }
+        views.setOnClickPendingIntent(
+            R.id.widget_edit,
+            PendingIntent.getActivity(
+                context, appWidgetId + 20000, editIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        )
+        views.setInt(R.id.widget_edit, "setColorFilter", vaultManager.getThemeColors().text)
 
         // Refresh button
         views.setOnClickPendingIntent(
@@ -328,12 +343,7 @@ class ObsidianWidgetProvider : AppWidgetProvider() {
             val noteName = when (vaultManager.noteMode) {
                 VaultManager.NoteMode.PINNED ->
                     resolvePinnedNotePath(vaultUri, vaultManager)
-                VaultManager.NoteMode.DAILY -> {
-                    val folder = vaultManager.dailyFolder
-                    val date = java.time.LocalDate.now()
-                        .format(java.time.format.DateTimeFormatter.ofPattern(vaultManager.dateFormat))
-                    if (folder.isNotBlank()) "$folder/$date" else date
-                }
+                VaultManager.NoteMode.DAILY -> vaultManager.periodRelativePath()
             }
 
             if (noteName != null) {
