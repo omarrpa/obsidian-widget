@@ -3,6 +3,8 @@ name: Build & Release APK
 on:
   workflow_dispatch:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
       - 'V*'
@@ -30,8 +32,12 @@ jobs:
         id: version
         shell: bash
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          VERSION="${VERSION#V}"
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+            VERSION="${VERSION#V}"
+          else
+            VERSION="5.0.${GITHUB_RUN_NUMBER}"
+          fi
           if [[ ! "$VERSION" =~ ^([0-9]+)\.([0-9]+)(\.([0-9]+))?$ ]]; then
             echo "Release tag must use vMAJOR.MINOR or vMAJOR.MINOR.PATCH format" >&2
             exit 1
@@ -61,16 +67,18 @@ jobs:
 
       - name: Prepare release files
         run: |
-          APK="obsidian-widget-${{ steps.version.outputs.name }}.apk"
+          APK="omisbrain-widget-${{ steps.version.outputs.name }}.apk"
           cp app/build/outputs/apk/debug/app-debug.apk "$APK"
           shasum -a 256 "$APK" > "$APK.sha256"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          name: Obsidian Widget v${{ steps.version.outputs.name }}
+          name: OmisBrain Widget v${{ steps.version.outputs.name }}
           files: |
-            obsidian-widget-*.apk
-            obsidian-widget-*.apk.sha256
+            omisbrain-widget-*.apk
+            omisbrain-widget-*.apk.sha256
           generate_release_notes: true
-          tag_name: ${{ github.ref_name }}
+          tag_name: v${{ steps.version.outputs.name }}
+          target_commitish: ${{ github.sha }}
+          make_latest: true
